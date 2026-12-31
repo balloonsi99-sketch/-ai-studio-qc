@@ -20,6 +20,7 @@ const openai = new OpenAI({
   apiKey: process.env.OPENAI_API_KEY || ""
 });
 
+// ตรวจสอบสถานะเซิร์ฟเวอร์และ API
 app.get("/api/status", (req, res) => {
   res.json({
     server: "online",
@@ -28,11 +29,12 @@ app.get("/api/status", (req, res) => {
   });
 });
 
+// สร้างและตรวจสอบผลงาน
 app.post("/api/create", async (req, res) => {
   try {
     const { topic } = req.body;
 
-    if (!topic || !topic.trim()) {
+    if (!topic || typeof topic !== "string" || !topic.trim()) {
       return res.status(400).json({
         error: "กรุณาใส่หัวข้อคลิป"
       });
@@ -41,12 +43,13 @@ app.post("/api/create", async (req, res) => {
     if (!process.env.GEMINI_API_KEY ||
         !process.env.OPENAI_API_KEY) {
       return res.status(500).json({
-        error: "ยังไม่ได้ตั้งค่า API Key"
+        error: "ยังไม่ได้ตั้งค่า API Key ใน Render"
       });
     }
 
+    // ใช้โมเดล Gemini รุ่นใหม่
     const model = gemini.getGenerativeModel({
-      model: process.env.GEMINI_MODEL || "gemini-2.5-flash"
+      model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite"
     });
 
     let work = "";
@@ -55,26 +58,65 @@ app.post("/api/create", async (req, res) => {
     for (let round = 1; round <= 10; round++) {
 
       const prompt = round === 1
-        ? `สร้างบท YouTube Shorts ภาษาไทย หัวข้อ: ${topic}
-           จัดทำ Hook 3 วินาทีแรก บทบรรยาย
-           แบ่งฉาก ภาพ เสียง และคำสั่งสร้างวิดีโอ
-           เนื้อหาต้องถูกต้องและน่าสนใจ`
-        : `แก้ไขผลงานต่อไปนี้ตามคำวิจารณ์:
-           ${JSON.stringify(review)}
-           ผลงานเดิม: ${work}`;
+        ? `คุณเป็นผู้ผลิตคลิป YouTube Shorts มืออาชีพ
+
+สร้างบท YouTube Shorts ภาษาไทย
+หัวข้อ: ${topic}
+
+ข้อกำหนด:
+1. ความยาวประมาณ 40-50 วินาที
+2. เปิดด้วย Hook ที่ดึงดูดภายใน 3 วินาที
+3. เขียนบทบรรยายภาษาไทย
+4. แบ่งฉากอย่างชัดเจน
+5. ระบุภาพที่ต้องสร้างในแต่ละฉาก
+6. เขียน Prompt สำหรับสร้างวิดีโอแต่ละฉาก
+7. ระบุเสียงประกอบ
+8. เนื้อหาต้องถูกต้อง มีเหตุผล และน่าสนใจ
+9. จบด้วยประโยคที่ทำให้คนดูจดจำ
+
+จัดรูปแบบให้อ่านง่าย`
+        : `คุณเป็นผู้ผลิตคลิป YouTube Shorts มืออาชีพ
+
+โปรดแก้ไขผลงานตามคำวิจารณ์จากผู้ตรวจสอบ
+
+คำวิจารณ์:
+${JSON.stringify(review)}
+
+ผลงานเดิม:
+${work}
+
+สร้างผลงานฉบับแก้ไขที่มีคุณภาพสูงขึ้น
+ห้ามละเลยข้อผิดพลาดที่ผู้ตรวจสอบแจ้ง`;
 
       const result = await model.generateContent(prompt);
       work = result.response.text();
 
+      if (!work || !work.trim()) {
+        throw new Error("Gemini ไม่ได้ส่งเนื้อหากลับมา");
+      }
+
       const checked = await openai.chat.completions.create({
         model: process.env.OPENAI_MODEL || "gpt-4.1-mini",
-        response_format: { type: "json_object" },
+        response_format: {
+          type: "json_object"
+        },
         messages: [
           {
             role: "system",
-            content: `คุณเป็นผู้ตรวจคุณภาพบท YouTube Shorts
-ตรวจความถูกต้อง ความน่าสนใจ Hook ความต่อเนื่อง
-คุณภาพบทพูด และความเหมาะสม
+            content: `คุณเป็นผู้ตรวจสอบคุณภาพบท YouTube Shorts อย่างเข้มงวด
+
+ตรวจสอบ:
+1. ความถูกต้องของข้อมูล
+2. ความน่าสนใจของ Hook
+3. ความต่อเนื่องของเนื้อหา
+4. คุณภาพบทพูด
+5. ความเหมาะสมสำหรับ Shorts
+6. ความชัดเจนของภาพและ Prompt
+7. ความยาวและจังหวะของคลิป
+
+ให้คะแนนเต็ม 100
+ผ่านเมื่อคะแนนตั้งแต่ 85 ขึ้นไป
+
 ตอบเป็น JSON เท่านั้น:
 {"passed":true,"score":90,"feedback":"เหตุผล"}`
           },
@@ -85,9 +127,13 @@ app.post("/api/create", async (req, res) => {
         ]
       });
 
-      review = JSON.parse(
-        checked.choices[0].message.content
-      );
+      const reviewText = checked.choices[0]?.message?.content;
+
+      if (!reviewText) {
+        throw new Error("OpenAI ไม่ได้ส่งผลตรวจสอบกลับมา");
+      }
+
+      review = JSON.parse(reviewText);
 
       if (review.passed === true && review.score >= 85) {
         return res.json({
@@ -99,7 +145,7 @@ app.post("/api/create", async (req, res) => {
       }
     }
 
-    res.json({
+    return res.json({
       success: false,
       round: 10,
       work,
@@ -108,11 +154,11 @@ app.post("/api/create", async (req, res) => {
     });
 
   } catch (error) {
-    console.error(error);
+    console.error("AI Studio QC Error:", error);
 
-    res.status(500).json({
+    return res.status(500).json({
       error: "เกิดข้อผิดพลาดในการทำงานของ AI",
-      detail: error.message
+      detail: error.message || "ไม่ทราบสาเหตุ"
     });
   }
 });
