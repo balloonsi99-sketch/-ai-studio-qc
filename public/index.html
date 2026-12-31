@@ -1,0 +1,78 @@
+
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Studio QC</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b1020;color:#fff;font-family:Arial,sans-serif;padding:20px}
+main{max-width:600px;margin:auto}
+h1{color:#8b9cff}
+.card{background:#171f35;border:1px solid #303b59;border-radius:16px;padding:18px;margin:16px 0}
+textarea{width:100%;height:120px;background:#0c1428;color:white;border:1px solid #465474;border-radius:10px;padding:14px;font-size:16px}
+button{width:100%;padding:15px;background:#6578ff;color:white;border:0;border-radius:10px;font-size:17px;font-weight:bold;margin-top:12px}
+button:disabled{opacity:.5}
+#result{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7}
+small{color:#aab5d0}
+</style>
+</head>
+<body>
+<main>
+<h1>AI Studio QC</h1>
+<small>Gemini × ChatGPT | ระบบผลิตและตรวจคุณภาพคลิป</small>
+
+<div class="card">
+<h3>สร้างคลิปใหม่</h3>
+<textarea id="topic" placeholder="ใส่หัวข้อคลิป YouTube Shorts..."></textarea>
+<button id="run" onclick="createWork()">เริ่มผลิตและตรวจสอบ</button>
+</div>
+
+<div class="card">
+<h3>สถานะการทำงาน</h3>
+<div id="status">รอรับคำสั่ง</div>
+<div id="result"></div>
+</div>
+</main>
+
+<script>
+async function createWork(){
+ const topic=document.getElementById("topic").value.trim();
+ const status=document.getElementById("status");
+ const result=document.getElementById("result");
+ const button=document.getElementById("run");
+
+ if(!topic){alert("กรุณาใส่หัวข้อคลิป");return;}
+
+ button.disabled=true;
+ result.textContent="";
+ status.textContent="กำลังส่งงานให้ Gemini และ ChatGPT...";
+
+ try{
+  const response=await fetch("/api/create",{
+   method:"POST",
+   headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({topic})
+  });
+  const data=await response.json();
+  if(!response.ok)throw new Error(data.error||"เกิดข้อผิดพลาด");
+
+  status.textContent=data.success
+   ?"ผ่านการตรวจสอบแล้ว รอบที่ "+data.round
+   :"ครบ 10 รอบ แต่ยังไม่ผ่าน";
+
+  result.textContent=
+   "คะแนน: "+data.review.score+
+   "\nผลตรวจ: "+data.review.feedback+
+   "\n\nผลงาน:\n"+data.work;
+ }catch(e){
+  status.textContent="เกิดข้อผิดพลาด";
+  result.textContent=e.message;
+ }finally{
+  button.disabled=false;
+ }
+}
+</script>
+</body>
+</html>
