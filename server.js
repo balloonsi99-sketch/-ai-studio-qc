@@ -1,7 +1,6 @@
 
 import express from "express";
 import cors from "cors";
-import OpenAI from "openai";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 
 const app = express();
@@ -16,20 +15,47 @@ const gemini = new GoogleGenerativeAI(
   process.env.GEMINI_API_KEY || ""
 );
 
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY || ""
-});
+const MODEL_NAME = "gemini-3.5-flash-lite";
 
-// ตรวจสอบสถานะเซิร์ฟเวอร์และ API
 app.get("/api/status", (req, res) => {
   res.json({
     server: "online",
     gemini: Boolean(process.env.GEMINI_API_KEY),
-    openai: Boolean(process.env.OPENAI_API_KEY)
+    mode: "Gemini Only"
   });
 });
 
-// สร้างและตรวจสอบผลงาน
+// ฟังก์ชันเรียก Gemini
+async function askGemini(prompt, jsonMode = false) {
+  const model = gemini.getGenerativeModel({
+    model: MODEL_NAME,
+    ...(jsonMode
+      ? { generationConfig: { responseMimeType: "application/json" } }
+      : {})
+  });
+
+  const result = await model.generateContent(prompt);
+  return result.response.text();
+}
+
+// ฟังก์ชันอ่าน JSON อย่างปลอดภัย
+function parseReview(text) {
+  const cleaned = text
+    .replace(/```json/gi, "")
+    .replace(/```/g, "")
+    .trim();
+
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+
+  if (start === -1 || end === -1) {
+    throw new Error("Gemini ส่งผลตรวจสอบไม่ใช่ JSON");
+  }
+
+  return JSON.parse(cleaned.slice(start, end + 1));
+}
+
+// ระบบผลิตและตรวจสอบคลิป
 app.post("/api/create", async (req, res) => {
   try {
     const { topic } = req.body;
@@ -40,109 +66,119 @@ app.post("/api/create", async (req, res) => {
       });
     }
 
-    if (!process.env.GEMINI_API_KEY ||
-        !process.env.OPENAI_API_KEY) {
+    if (!process.env.GEMINI_API_KEY) {
       return res.status(500).json({
-        error: "ยังไม่ได้ตั้งค่า API Key ใน Render"
+        error: "ยังไม่ได้ตั้งค่า GEMINI_API_KEY ใน Render"
       });
     }
-
-    // ใช้โมเดล Gemini รุ่นใหม่
-    const model = gemini.getGenerativeModel({
-      model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite"
-    });
 
     let work = "";
     let review = null;
 
+    // วนแก้ไขสูงสุด 10 รอบ
     for (let round = 1; round <= 10; round++) {
 
-      const prompt = round === 1
-        ? `คุณเป็นผู้ผลิตคลิป YouTube Shorts มืออาชีพ
+      const productionPrompt = round === 1
+        ? `
+คุณคือผู้ผลิตคลิป YouTube Shorts มืออาชีพ
 
-สร้างบท YouTube Shorts ภาษาไทย
-หัวข้อ: ${topic}
+หัวข้อคลิป: ${topic}
 
-ข้อกำหนด:
-1. ความยาวประมาณ 40-50 วินาที
-2. เปิดด้วย Hook ที่ดึงดูดภายใน 3 วินาที
-3. เขียนบทบรรยายภาษาไทย
-4. แบ่งฉากอย่างชัดเจน
+สร้างผลงานภาษาไทยตามข้อกำหนด:
+
+1. ความยาว 40-50 วินาที
+2. เปิด Hook ให้ดึงดูดภายใน 3 วินาทีแรก
+3. มีบทบรรยายภาษาไทยที่เป็นธรรมชาติ
+4. แบ่งฉากอย่างละเอียด
 5. ระบุภาพที่ต้องสร้างในแต่ละฉาก
-6. เขียน Prompt สำหรับสร้างวิดีโอแต่ละฉาก
+6. เขียน Prompt สร้างวิดีโอเป็นภาษาอังกฤษ
 7. ระบุเสียงประกอบ
-8. เนื้อหาต้องถูกต้อง มีเหตุผล และน่าสนใจ
-9. จบด้วยประโยคที่ทำให้คนดูจดจำ
+8. ข้อมูลต้องถูกต้องและตรวจสอบเหตุผลได้
+9. จังหวะการเล่าเรื่องต้องน่าสนใจ
+10. จบคลิปอย่างน่าจดจำ
 
-จัดรูปแบบให้อ่านง่าย`
-        : `คุณเป็นผู้ผลิตคลิป YouTube Shorts มืออาชีพ
+กลุ่มเป้าหมายคือผู้ชมชาวไทย
+เน้นสไตล์สารคดีความรู้ที่ดูสนุกและเข้าใจง่าย
+`
+        : `
+คุณเป็นผู้ผลิตคลิป YouTube Shorts มืออาชีพ
 
-โปรดแก้ไขผลงานตามคำวิจารณ์จากผู้ตรวจสอบ
+โปรดปรับปรุงผลงานตามผลตรวจสอบต่อไปนี้
 
-คำวิจารณ์:
+ผลตรวจสอบ:
 ${JSON.stringify(review)}
 
 ผลงานเดิม:
 ${work}
 
-สร้างผลงานฉบับแก้ไขที่มีคุณภาพสูงขึ้น
-ห้ามละเลยข้อผิดพลาดที่ผู้ตรวจสอบแจ้ง`;
+แก้ไขทุกข้อที่ยังมีปัญหา
+รักษาส่วนที่ดีเอาไว้
+สร้างผลงานฉบับใหม่ที่มีคุณภาพสูงขึ้น
+`;
 
-      const result = await model.generateContent(prompt);
-      work = result.response.text();
+      // ขั้นที่ 1: Gemini ผลิตผลงาน
+      work = await askGemini(productionPrompt);
 
       if (!work || !work.trim()) {
-        throw new Error("Gemini ไม่ได้ส่งเนื้อหากลับมา");
+        throw new Error("Gemini ไม่ได้สร้างผลงาน");
       }
 
-      const checked = await openai.chat.completions.create({
-        model: process.env.OPENAI_MODEL || "gpt-4.1-mini",
-        response_format: {
-          type: "json_object"
-        },
-        messages: [
-          {
-            role: "system",
-            content: `คุณเป็นผู้ตรวจสอบคุณภาพบท YouTube Shorts อย่างเข้มงวด
+      // ขั้นที่ 2: Gemini ตรวจสอบผลงาน
+      const reviewPrompt = `
+คุณคือผู้ตรวจสอบคุณภาพคลิป YouTube Shorts อย่างเข้มงวด
 
-ตรวจสอบ:
+ตรวจสอบผลงานต่อไปนี้:
+
+${work}
+
+เกณฑ์ตรวจสอบ:
 1. ความถูกต้องของข้อมูล
 2. ความน่าสนใจของ Hook
 3. ความต่อเนื่องของเนื้อหา
-4. คุณภาพบทพูด
-5. ความเหมาะสมสำหรับ Shorts
-6. ความชัดเจนของภาพและ Prompt
+4. คุณภาพบทบรรยาย
+5. ความเหมาะสมสำหรับ YouTube Shorts
+6. คุณภาพของคำสั่งสร้างภาพและวิดีโอ
 7. ความยาวและจังหวะของคลิป
+8. ความน่าสนใจสำหรับผู้ชมชาวไทย
 
 ให้คะแนนเต็ม 100
-ผ่านเมื่อคะแนนตั้งแต่ 85 ขึ้นไป
 
-ตอบเป็น JSON เท่านั้น:
-{"passed":true,"score":90,"feedback":"เหตุผล"}`
-          },
-          {
-            role: "user",
-            content: work
-          }
-        ]
-      });
+เกณฑ์ผ่าน:
+คะแนนตั้งแต่ 85 ขึ้นไป และไม่มีข้อผิดพลาดร้ายแรง
 
-      const reviewText = checked.choices[0]?.message?.content;
+ตอบเป็น JSON เท่านั้น ตามรูปแบบนี้:
 
-      if (!reviewText) {
-        throw new Error("OpenAI ไม่ได้ส่งผลตรวจสอบกลับมา");
-      }
+{
+  "passed": true,
+  "score": 90,
+  "feedback": "เหตุผลที่ให้คะแนน"
+}
 
-      review = JSON.parse(reviewText);
+ห้ามใส่ Markdown หรือข้อความอื่นนอก JSON
+`;
 
-      if (review.passed === true && review.score >= 85) {
+      const reviewText = await askGemini(reviewPrompt, true);
+      review = parseReview(reviewText);
+
+      const score = Number(review.score);
+
+      if (
+        review.passed === true &&
+        Number.isFinite(score) &&
+        score >= 85
+      ) {
         return res.json({
           success: true,
           round,
           work,
-          review
+          review: {
+            ...review,
+            score
+          }
         });
       }
+
+      // หากไม่ผ่าน จะนำคำวิจารณ์ไปแก้ไขในรอบต่อไป
     }
 
     return res.json({
@@ -157,7 +193,7 @@ ${work}
     console.error("AI Studio QC Error:", error);
 
     return res.status(500).json({
-      error: "เกิดข้อผิดพลาดในการทำงานของ AI",
+      error: "เกิดข้อผิดพลาดในการทำงานของ Gemini",
       detail: error.message || "ไม่ทราบสาเหตุ"
     });
   }
@@ -165,4 +201,5 @@ ${work}
 
 app.listen(PORT, "0.0.0.0", () => {
   console.log(`AI Studio QC running on port ${PORT}`);
+  console.log(`AI Mode: Gemini Only (${MODEL_NAME})`);
 });
